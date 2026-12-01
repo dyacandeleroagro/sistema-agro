@@ -38,6 +38,8 @@ from pages.facturacion import pantalla_facturacion
 from pages.mantenimiento import pantalla_mantenimiento
 from pages.administracion import pantalla_administracion
 from pages.panel_dueno import pantalla_panel_dueno
+from pages.lotes import pantalla_lotes
+from pages.rendimientos import pantalla_rendimientos
 from database import get_conn
 # Imports de seguros: se cargan dentro de la pestaña
 from operaciones_db import (
@@ -1612,6 +1614,12 @@ if tiene_rol("Dueño","Administrador","Contador"):
 
 if tiene_rol("Dueño","Administrador","Encargado","Operario","Maquinista"):
     opciones.append("🚜 LABORES Y LOTES")
+
+if tiene_rol("Dueño","Administrador","Encargado","Operario","Maquinista"):
+    opciones.append("🗺️ MAPA DE LOTES")
+
+if tiene_rol("Dueño","Administrador","Encargado"):
+    opciones.append("🌾 MAPAS DE RENDIMIENTO")
 
 if tiene_rol("Dueño","Administrador","Contador"):
     opciones.append("💰 INGRESOS POR TRABAJOS")
@@ -7039,6 +7047,18 @@ if menu == "📋 RENDICIÓN POR OPERARIO":
         else:
 
             st.info("Sin movimientos.")
+if menu == "🗺️ MAPA DE LOTES":
+
+    pantalla_lotes(
+        puede_editar=tiene_rol("Dueño", "Administrador", "Encargado")
+    )
+
+if menu == "🌾 MAPAS DE RENDIMIENTO":
+
+    pantalla_rendimientos(
+        puede_editar=tiene_rol("Dueño", "Administrador", "Encargado")
+    )
+
 if menu == "💰 INGRESOS POR TRABAJOS":
 
     pantalla_ingresos()
