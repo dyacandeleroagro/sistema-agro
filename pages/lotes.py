@@ -1,4 +1,5 @@
 import datetime
+import hashlib
 import html
 import json
 
@@ -439,6 +440,140 @@ def editar_lote(lote_id, nombre, campo, hectareas, cultivo, campana, notas):
         conn.close()
 
 
+def actualizar_lote_completo(
+    lote_id, nombre, campo, hectareas, cultivo, campana,
+    estado, proceso, notas, usuario, nota_historial="",
+):
+    """
+    Guarda todos los datos del lote de una vez. Si cambió el estado o el
+    proceso, queda anotado en el historial.
+    """
+
+    nombre = nombre.strip()
+
+    conn = get_conn()
+
+    try:
+        cur = conn.cursor()
+
+        cur.execute(
+            "SELECT estado, proceso_actual FROM lotes WHERE id = %s",
+            (int(lote_id),)
+        )
+        antes = cur.fetchone()
+
+        if antes is None:
+            raise ValueError("El lote ya no existe.")
+
+        cur.execute("""
+            UPDATE lotes
+            SET nombre = %s, campo = %s, hectareas = %s, cultivo = %s,
+                campana = %s, estado = %s, proceso_actual = %s, notas = %s,
+                actualizado_en = NOW()
+            WHERE id = %s
+        """, (
+            nombre, (campo or "").strip(), round(float(hectareas or 0), 2),
+            cultivo or "", (campana or "").strip(), estado, proceso or "",
+            (notas or "").strip(), int(lote_id),
+        ))
+
+        if (antes[0], antes[1]) != (estado, proceso or ""):
+            cur.execute("""
+                INSERT INTO lotes_historial
+                (lote_id, estado, proceso, nota, usuario)
+                VALUES (%s,%s,%s,%s,%s)
+            """, (
+                int(lote_id), estado, proceso or "",
+                nota_historial or "Editado", usuario,
+            ))
+
+        conn.commit()
+        cur.close()
+
+    except ValueError:
+        conn.rollback()
+        raise
+
+    except Exception as e:
+        conn.rollback()
+        texto = str(e).lower()
+        if "unique" in texto or "duplicate" in texto:
+            raise ValueError(f"Ya existe otro lote llamado «{nombre}».")
+        raise
+
+    finally:
+        conn.close()
+
+
+def guardar_cambios_tabla(cambios, usuario):
+    """Devuelve (cantidad guardada, [(nombre, motivo del error), ...])."""
+
+    guardados, errores = 0, []
+
+    for c in cambios:
+        try:
+            actualizar_lote_completo(
+                c["id"], c["nombre"], c["campo"], c["hectareas"],
+                c["cultivo"], c["campana"], c["estado"], c["proceso"],
+                c["notas"], usuario, "Editado en la tabla",
+            )
+            guardados += 1
+        except Exception as e:
+            errores.append((c["nombre"], str(e)))
+
+    return guardados, errores
+
+
+def deshacer_ultimo_estado(lote_id):
+    """
+    Borra el último cambio del historial y deja el lote como estaba antes.
+    Devuelve (estado, proceso) del lote restaurado, o None si no hay nada
+    para deshacer.
+    """
+
+    conn = get_conn()
+
+    try:
+        cur = conn.cursor()
+
+        cur.execute("""
+            SELECT id, estado, proceso
+            FROM lotes_historial
+            WHERE lote_id = %s
+            ORDER BY id DESC
+            LIMIT 2
+        """, (int(lote_id),))
+
+        filas = cur.fetchall()
+
+        if len(filas) < 2:
+            return None
+
+        ultimo, anterior = filas[0], filas[1]
+
+        cur.execute(
+            "DELETE FROM lotes_historial WHERE id = %s", (ultimo[0],)
+        )
+
+        cur.execute("""
+            UPDATE lotes
+            SET estado = %s, proceso_actual = %s, actualizado_en = NOW()
+            WHERE id = %s
+        """, (anterior[1], anterior[2], int(lote_id)))
+
+        conn.commit()
+        cur.close()
+
+        return anterior[1], anterior[2]
+
+    except Exception:
+        conn.rollback()
+        raise
+
+    finally:
+        conn.close()
+
+
 def eliminar_lote(lote_id):
     """Lo saca del mapa pero conserva su historial."""
 
@@ -618,7 +753,7 @@ def _construir_mapa(df, seleccion_id, ultimas, mostrar_nombres):
     return m, len(items)
 
 
-def _mapa_dibujo(df):
+def _mapa_dibujo(df, foco=None):
 
     geoms = [
         g for g in (_geometria_fila(f) for _, f in df.iterrows()) if g
@@ -636,7 +771,7 @@ def _mapa_dibujo(df):
             },
         ).add_to(m)
 
-    _ajustar_vista(m, geoms)
+    _ajustar_vista(m, [foco] if foco else geoms)
 
     Draw(
         export=False,
@@ -743,9 +878,57 @@ def _tabla_lotes(df):
     )
 
 
-def _ficha_lote(fila, puede_editar):
+DOT = {
+    "Barbecho": "🟤",
+    "Siembra": "🟡",
+    "En desarrollo": "🟢",
+    "Cosecha": "🟠",
+    "Cosechado": "⚪",
+    "Sin actividad": "⚫",
+}
+
+
+def _version(fila):
+    """Cambia cada vez que el lote se modifica: renueva los campos del formulario."""
+    return hashlib.md5(str(fila.get("actualizado_en")).encode()).hexdigest()[:6]
+
+
+def _opciones_cultivo(actual):
+    cultivos = list(CULTIVOS)
+    if actual and actual not in cultivos:
+        cultivos.append(actual)
+    return cultivos
+
+
+def _estado_rapido(fila, v):
+
+    estados = list(ESTADOS)
+    actual = fila["estado"] if fila["estado"] in estados else None
+    etiqueta = "Estado: tocá uno para cambiarlo"
+
+    def formato(e):
+        return f"{DOT.get(e, '⚪')} {e}"
+
+    clave = f"pills_estado_{int(fila['id'])}_{v}"
+
+    try:
+        return st.pills(
+            etiqueta, estados, selection_mode="single",
+            default=actual, format_func=formato, key=clave,
+        )
+    except AttributeError:
+        return st.radio(
+            etiqueta, estados,
+            index=estados.index(actual) if actual else 0,
+            format_func=formato, horizontal=True, key=clave,
+        )
+
+
+def _ficha_lote(fila, puede_editar, df):
 
     lid = int(fila["id"])
+    v = _version(fila)
+    usuario = st.session_state.get("nombre_usuario", "")
     color = ESTADOS.get(fila["estado"], "#9E9E9E")
 
     st.markdown(
@@ -759,6 +942,26 @@ def _ficha_lote(fila, puede_editar):
         unsafe_allow_html=True
     )
 
+    # ---- Cambio rápido de estado: un toque ----
+
+    if puede_editar:
+
+        nuevo = _estado_rapido(fila, v)
+
+        if nuevo and nuevo != fila["estado"]:
+            try:
+                actualizar_estado_lote(
+                    lid, nuevo, fila["proceso_actual"], "Cambio rápido",
+                    usuario,
+                )
+                _flash(
+                    f"✅ «{fila['nombre']}» pasó a {nuevo}. Si te equivocaste, "
+                    "abrí el historial y tocá Deshacer."
+                )
+                st.rerun()
+            except Exception as e:
+                st.error(f"No se pudo cambiar el estado: {e}")
+
     c1, c2, c3 = st.columns(3)
     c1.metric("Hectáreas", _ha(fila["hectareas"]))
     c2.metric("Cultivo", fila["cultivo"] or "—")
@@ -769,7 +972,99 @@ def _ficha_lote(fila, puede_editar):
     if fila["notas"]:
         st.caption(f"📝 {fila['notas']}")
 
-    # ---- Último trabajo (sale solo de los partes diarios) ----
+    # ---- Editar toda la información ----
+
+    if puede_editar:
+
+        with st.expander(
+            "✏️ Editar este lote (nombre, hectáreas, cultivo, proceso, notas…)"
+        ):
+
+            idx_proceso, detalle_actual = _separar_proceso(
+                fila["proceso_actual"]
+            )
+
+            estados = list(ESTADOS)
+            cultivos = _opciones_cultivo(fila["cultivo"])
+
+            with st.form(f"form_lote_{lid}_{v}"):
+
+                e1, e2 = st.columns(2)
+
+                with e1:
+                    nombre_e = st.text_input(
+                        "Nombre", value=fila["nombre"],
+                        key=f"ed_nombre_{lid}_{v}"
+                    )
+                    campo_e = st.text_input(
+                        "Campo / establecimiento",
+                        value=fila["campo"] or "", key=f"ed_campo_{lid}_{v}"
+                    )
+                    ha_e = st.number_input(
+                        "Hectáreas", min_value=0.0,
+                        value=float(fila["hectareas"]), step=1.0,
+                        key=f"ed_ha_{lid}_{v}"
+                    )
+
+                with e2:
+                    cultivo_e = st.selectbox(
+                        "Cultivo", cultivos,
+                        index=cultivos.index(fila["cultivo"])
+                        if fila["cultivo"] in cultivos else 0,
+                        key=f"ed_cultivo_{lid}_{v}"
+                    )
+                    campana_e = st.text_input(
+                        "Campaña", value=fila["campana"] or "",
+                        key=f"ed_campana_{lid}_{v}"
+                    )
+                    estado_e = st.selectbox(
+                        "Estado", estados,
+                        index=estados.index(fila["estado"])
+                        if fila["estado"] in estados else 0,
+                        key=f"ed_estado_{lid}_{v}"
+                    )
+
+                proceso_e = st.selectbox(
+                    "Proceso en marcha", PROCESOS,
+                    index=idx_proceso, key=f"ed_proceso_{lid}_{v}"
+                )
+
+                detalle_e = st.text_input(
+                    "Detalle del proceso (opcional)",
+                    value=detalle_actual,
+                    placeholder="Ej: glifosato + 2,4D",
+                    key=f"ed_detalle_{lid}_{v}",
+                )
+
+                notas_e = st.text_area(
+                    "Notas", value=fila["notas"] or "",
+                    key=f"ed_notas_{lid}_{v}"
+                )
+
+                if st.form_submit_button("💾 Guardar cambios"):
+
+                    if not nombre_e.strip():
+                        st.warning("El lote necesita un nombre.")
+                    else:
+                        try:
+                            actualizar_lote_completo(
+                                lid, nombre_e, campo_e, ha_e,
+                                "" if cultivo_e == "Sin cultivo" else cultivo_e,
+                                campana_e, estado_e,
+                                _proceso_texto(proceso_e, detalle_e),
+                                notas_e, usuario,
+                            )
+                            st.session_state["_lotes_sel_pendiente"] = (
+                                nombre_e.strip()
+                            )
+                            _flash("✅ Lote actualizado.")
+                            st.rerun()
+                        except ValueError as e:
+                            st.error(str(e))
+                        except Exception as e:
+                            st.error(f"No se pudo guardar: {e}")
+
+    # ---- Últimos trabajos (salen solos de los partes diarios) ----
 
     trabajos = trabajos_del_lote(fila["nombre"])
 
@@ -790,63 +1085,67 @@ def _ficha_lote(fila, puede_editar):
             ).map(_ha),
             "Gasoil (l/ha)": pd.to_numeric(
                 trabajos["eficiencia_l_ha"], errors="coerce"
-            ).map(lambda v: _ha(v)),
+            ).map(lambda x: _ha(x)),
         })
         st.dataframe(t, use_container_width=True, hide_index=True)
 
-    # ---- Actualizar estado y proceso ----
+    # ---- Redibujar el contorno ----
 
-    if puede_editar:
+    if puede_editar and FOLIUM_OK:
 
-        with st.expander("🔄 Actualizar estado y proceso", expanded=False):
+        n_c = st.session_state.get("lotes_contorno_n", 0)
 
-            idx_proceso, detalle_actual = _separar_proceso(
-                fila["proceso_actual"]
+        if st.checkbox(
+            "🗺️ Quiero redibujar el contorno o mover este lote en el mapa",
+            key=f"chk_contorno_{lid}",
+        ):
+
+            st.caption(
+                "Dibujá la figura nueva (polígono, rectángulo o pin). El "
+                "contorno amarillo es el actual. Al guardar, las hectáreas "
+                "se recalculan solas."
             )
 
-            with st.form(f"form_estado_{lid}"):
+            mapa = _mapa_dibujo(df, foco=_geometria_fila(fila))
 
-                estados = list(ESTADOS)
+            salida = _mostrar_mapa(
+                mapa, key=f"mapa_contorno_{lid}_{n_c}",
+                devolver=["all_drawings"], alto=420,
+            )
 
-                estado_nuevo = st.selectbox(
-                    "Estado",
-                    estados,
-                    index=estados.index(fila["estado"])
-                    if fila["estado"] in estados else 0,
-                    key=f"estado_sel_{lid}",
+            dibujos = (salida or {}).get("all_drawings") or []
+
+            geom = None
+
+            if dibujos:
+                try:
+                    geom = normalizar_geometria(dibujos[-1].get("geometry"))
+                except ValueError as e:
+                    st.warning(str(e))
+
+            if geom is None:
+                st.info("Dibujá la figura nueva en el mapa.")
+            elif geom["type"] == "Point":
+                st.success("📍 Punto marcado.")
+            else:
+                st.success(
+                    f"✅ Contorno dibujado: {_ha(area_ha(geom))} hectáreas."
                 )
 
-                proceso_sel = st.selectbox(
-                    "Proceso en marcha", PROCESOS,
-                    index=idx_proceso, key=f"proceso_sel_{lid}"
-                )
+            if st.button(
+                "💾 Reemplazar el contorno",
+                disabled=geom is None,
+                key=f"btn_contorno_{lid}",
+            ):
+                try:
+                    actualizar_ubicacion_lote(lid, geom)
+                    st.session_state["lotes_contorno_n"] = n_c + 1
+                    _flash("✅ Contorno actualizado.")
+                    st.rerun()
+                except Exception as e:
+                    st.error(f"No se pudo guardar el contorno: {e}")
 
-                detalle = st.text_input(
-                    "Detalle del proceso (opcional)",
-                    value=detalle_actual,
-                    placeholder="Ej: glifosato + 2,4D",
-                    key=f"proceso_det_{lid}",
-                )
-
-                nota = st.text_input("Nota para el historial (opcional)",
-                                     key=f"proceso_nota_{lid}")
-
-                if st.form_submit_button("💾 Guardar cambio"):
-
-                    try:
-                        actualizar_estado_lote(
-                            lid,
-                            estado_nuevo,
-                            _proceso_texto(proceso_sel, detalle),
-                            nota,
-                            st.session_state.get("nombre_usuario", ""),
-                        )
-                        _flash("✅ Estado actualizado.")
-                        st.rerun()
-                    except Exception as e:
-                        st.error(f"No se pudo guardar: {e}")
-
-    # ---- Historial ----
+    # ---- Historial y deshacer ----
 
     with st.expander("🕘 Historial del lote"):
 
@@ -867,70 +1166,29 @@ def _ficha_lote(fila, puede_editar):
                 hide_index=True,
             )
 
-    # ---- Editar / eliminar ----
+        if puede_editar and len(h) >= 2:
+
+            if st.button(
+                "↩️ Deshacer el último cambio de estado",
+                key=f"btn_deshacer_{lid}",
+            ):
+                try:
+                    r = deshacer_ultimo_estado(lid)
+                    if r:
+                        _flash(f"↩️ Volvió a «{r[0]}».", "info")
+                    st.rerun()
+                except Exception as e:
+                    st.error(f"No se pudo deshacer: {e}")
+
+    # ---- Eliminar ----
 
     if puede_editar:
 
-        with st.expander("✏️ Editar datos o eliminar el lote"):
+        with st.expander("🗑️ Eliminar el lote"):
 
-            with st.form(f"form_editar_{lid}"):
-
-                e1, e2 = st.columns(2)
-
-                with e1:
-                    nombre_e = st.text_input(
-                        "Nombre", value=fila["nombre"], key=f"ed_nombre_{lid}"
-                    )
-                    campo_e = st.text_input(
-                        "Campo / establecimiento",
-                        value=fila["campo"] or "", key=f"ed_campo_{lid}"
-                    )
-                    ha_e = st.number_input(
-                        "Hectáreas", min_value=0.0,
-                        value=float(fila["hectareas"]), step=1.0,
-                        key=f"ed_ha_{lid}"
-                    )
-
-                with e2:
-                    cultivos = list(CULTIVOS)
-                    if fila["cultivo"] and fila["cultivo"] not in cultivos:
-                        cultivos.append(fila["cultivo"])
-                    cultivo_e = st.selectbox(
-                        "Cultivo", cultivos,
-                        index=cultivos.index(fila["cultivo"])
-                        if fila["cultivo"] in cultivos else 0,
-                        key=f"ed_cultivo_{lid}"
-                    )
-                    campana_e = st.text_input(
-                        "Campaña", value=fila["campana"] or "",
-                        key=f"ed_campana_{lid}"
-                    )
-
-                notas_e = st.text_area(
-                    "Notas", value=fila["notas"] or "", key=f"ed_notas_{lid}"
-                )
-
-                if st.form_submit_button("💾 Guardar datos"):
-
-                    if not nombre_e.strip():
-                        st.warning("El lote necesita un nombre.")
-                    else:
-                        try:
-                            editar_lote(
-                                lid, nombre_e, campo_e, ha_e,
-                                cultivo_e, campana_e, notas_e,
-                            )
-                            st.session_state["_lotes_sel_pendiente"] = (
-                                nombre_e.strip()
-                            )
-                            _flash("✅ Datos del lote guardados.")
-                            st.rerun()
-                        except ValueError as e:
-                            st.error(str(e))
-                        except Exception as e:
-                            st.error(f"No se pudo guardar: {e}")
-
-            st.markdown("---")
+            st.caption(
+                "Se saca del mapa y de las listas. El historial se conserva."
+            )
 
             confirma = st.checkbox(
                 f"Quiero eliminar «{fila['nombre']}» del mapa",
@@ -1054,7 +1312,7 @@ def _vista_mapa(puede_editar):
         st.subheader("📋 Lista de lotes")
         _tabla_lotes(df)
     else:
-        _ficha_lote(fila_sel, puede_editar)
+        _ficha_lote(fila_sel, puede_editar, df)
 
 
 # ==========================================================
@@ -1336,6 +1594,164 @@ def _vista_alta():
 
 
 # ==========================================================
+# VISTA: EDITAR EN TABLA
+# ==========================================================
+
+def _txt(valor):
+    if valor is None or (not isinstance(valor, str) and pd.isna(valor)):
+        return ""
+    return str(valor).strip()
+
+
+def _num(valor):
+    try:
+        v = float(valor)
+    except (TypeError, ValueError):
+        return 0.0
+    return 0.0 if pd.isna(v) else v
+
+
+def _igual(a, b):
+    if isinstance(a, (int, float)) and isinstance(b, (int, float)):
+        return abs(_num(a) - _num(b)) < 0.005
+    return _txt(a) == _txt(b)
+
+
+def _vista_tabla():
+
+    df = listar_lotes()
+
+    if df.empty:
+        st.info("Todavía no hay lotes para editar. Agregalos en «Agregar lotes».")
+        return
+
+    n = st.session_state.get("lotes_tabla_n", 0)
+    usuario = st.session_state.get("nombre_usuario", "")
+
+    st.caption(
+        "Tocá una celda para cambiarla, como en una planilla. Podés tocar "
+        "varios lotes y varias cosas a la vez: no se guarda nada hasta que "
+        "apretes «Guardar cambios». Los colores del mapa siguen al Estado."
+    )
+
+    base = pd.DataFrame({
+        "Lote": df["nombre"].values,
+        "Campo": df["campo"].values,
+        "Hectáreas": df["hectareas"].astype(float).values,
+        "Cultivo": df["cultivo"].replace("", "Sin cultivo").values,
+        "Campaña": df["campana"].values,
+        "Estado": df["estado"].values,
+        "Proceso actual": df["proceso_actual"].values,
+        "Notas": df["notas"].values,
+    }, index=df["id"].astype(int).values)
+
+    cultivos = list(CULTIVOS) + sorted(
+        c for c in base["Cultivo"].unique() if c not in CULTIVOS
+    )
+    estados = list(ESTADOS) + sorted(
+        e for e in base["Estado"].unique() if e not in ESTADOS
+    )
+
+    editado = st.data_editor(
+        base,
+        key=f"lotes_tabla_{n}",
+        hide_index=True,
+        use_container_width=True,
+        num_rows="fixed",
+        column_config={
+            "Lote": st.column_config.TextColumn("Lote", required=True),
+            "Campo": st.column_config.TextColumn("Campo"),
+            "Hectáreas": st.column_config.NumberColumn(
+                "Hectáreas", min_value=0.0, step=0.1, format="%.1f"
+            ),
+            "Cultivo": st.column_config.SelectboxColumn(
+                "Cultivo", options=cultivos, required=True
+            ),
+            "Campaña": st.column_config.TextColumn("Campaña"),
+            "Estado": st.column_config.SelectboxColumn(
+                "Estado", options=estados, required=True
+            ),
+            "Proceso actual": st.column_config.TextColumn(
+                "Proceso actual", help="Ej: Pulverización: glifosato"
+            ),
+            "Notas": st.column_config.TextColumn("Notas"),
+        },
+    )
+
+    cambios, sin_nombre = [], 0
+
+    for lote_id in base.index:
+
+        antes, ahora = base.loc[lote_id], editado.loc[lote_id]
+
+        if all(_igual(antes[c], ahora[c]) for c in base.columns):
+            continue
+
+        if not _txt(ahora["Lote"]):
+            sin_nombre += 1
+            continue
+
+        cultivo = _txt(ahora["Cultivo"])
+
+        cambios.append({
+            "id": int(lote_id),
+            "nombre": _txt(ahora["Lote"]),
+            "campo": _txt(ahora["Campo"]),
+            "hectareas": _num(ahora["Hectáreas"]),
+            "cultivo": "" if cultivo == "Sin cultivo" else cultivo,
+            "campana": _txt(ahora["Campaña"]),
+            "estado": _txt(ahora["Estado"]),
+            "proceso": _txt(ahora["Proceso actual"]),
+            "notas": _txt(ahora["Notas"]),
+        })
+
+    if sin_nombre:
+        st.warning(
+            "Hay lotes sin nombre: no se guardan hasta que les pongas uno."
+        )
+
+    if cambios:
+        st.info(f"Cambiaste {len(cambios)} lote(s). Todavía no se guardó.")
+    else:
+        st.caption("Sin cambios por guardar.")
+
+    b1, b2 = st.columns(2)
+
+    with b1:
+        guardar = st.button(
+            "💾 Guardar cambios", type="primary",
+            disabled=not cambios, key=f"lotes_tabla_guardar_{n}",
+        )
+
+    with b2:
+        descartar = st.button(
+            "↩️ Descartar cambios",
+            disabled=not cambios, key=f"lotes_tabla_descartar_{n}",
+        )
+
+    if descartar:
+        st.session_state["lotes_tabla_n"] = n + 1
+        st.rerun()
+
+    if guardar:
+
+        ok, errores = guardar_cambios_tabla(cambios, usuario)
+
+        st.session_state["lotes_tabla_n"] = n + 1
+
+        if errores:
+            _flash(
+                f"Se guardaron {ok} lote(s). No se pudieron guardar: "
+                + "; ".join(f"{nombre} ({motivo})" for nombre, motivo in errores),
+                "warning",
+            )
+        else:
+            _flash(f"✅ Se guardaron los cambios de {ok} lote(s).")
+
+        st.rerun()
+
+
+# ==========================================================
 # PANTALLA PRINCIPAL
 # ==========================================================
 
@@ -1354,7 +1770,7 @@ def pantalla_lotes(puede_editar=False):
     if puede_editar:
         vista = st.radio(
             "Vista",
-            ["🗺️ Mapa y estado", "➕ Agregar lotes"],
+            ["🗺️ Mapa y estado", "✏️ Editar en tabla", "➕ Agregar lotes"],
             horizontal=True,
             label_visibility="collapsed",
             key="lotes_vista",
@@ -1364,5 +1780,7 @@ def pantalla_lotes(puede_editar=False):
 
     if vista.startswith("🗺️"):
         _vista_mapa(puede_editar)
+    elif vista.startswith("✏️"):
+        _vista_tabla()
     else:
         _vista_alta()

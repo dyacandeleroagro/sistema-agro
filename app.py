@@ -40,6 +40,7 @@ from pages.administracion import pantalla_administracion
 from pages.panel_dueno import pantalla_panel_dueno
 from pages.lotes import pantalla_lotes
 from pages.rendimientos import pantalla_rendimientos
+from pages.comprobantes import pantalla_comprobantes
 from database import get_conn
 # Imports de seguros: se cargan dentro de la pestaña
 from operaciones_db import (
@@ -1620,6 +1621,9 @@ if tiene_rol("Dueño","Administrador","Encargado","Operario","Maquinista"):
 
 if tiene_rol("Dueño","Administrador","Encargado"):
     opciones.append("🌾 MAPAS DE RENDIMIENTO")
+
+if tiene_rol("Dueño","Administrador"):
+    opciones.append("🧾 COMPROBANTES OFICIALES")
 
 if tiene_rol("Dueño","Administrador","Contador"):
     opciones.append("💰 INGRESOS POR TRABAJOS")
@@ -7058,6 +7062,10 @@ if menu == "🌾 MAPAS DE RENDIMIENTO":
     pantalla_rendimientos(
         puede_editar=tiene_rol("Dueño", "Administrador", "Encargado")
     )
+
+if menu == "🧾 COMPROBANTES OFICIALES":
+
+    pantalla_comprobantes()
 
 if menu == "💰 INGRESOS POR TRABAJOS":
 

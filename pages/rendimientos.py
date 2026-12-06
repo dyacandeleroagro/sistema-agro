@@ -1,3 +1,4 @@
+import hashlib
 import html
 import json
 
@@ -241,6 +242,34 @@ def guardar_notas(informe_id, notas):
             "UPDATE rendimientos SET notas = %s WHERE id = %s",
             (notas.strip(), int(informe_id))
         )
+        conn.commit()
+        cur.close()
+
+    except Exception:
+        conn.rollback()
+        raise
+
+    finally:
+        conn.close()
+
+
+def actualizar_informe(
+    informe_id, cliente, campo, lote, cultivo, variedad, notas
+):
+
+    conn = get_conn()
+
+    try:
+        cur = conn.cursor()
+        cur.execute("""
+            UPDATE rendimientos
+            SET cliente = %s, campo = %s, lote = %s, cultivo = %s,
+                variedad = %s, notas = %s
+            WHERE id = %s
+        """, (
+            cliente.strip(), campo.strip(), lote.strip(), cultivo.strip(),
+            variedad.strip(), notas.strip(), int(informe_id),
+        ))
         conn.commit()
         cur.close()
 
@@ -590,22 +619,62 @@ def _detalle(fila, puede_editar):
 
     if puede_editar:
 
-        with st.expander("📝 Notas y eliminar"):
+        with st.expander("✏️ Editar los datos de este informe"):
 
-            nota = st.text_area(
-                "Notas del informe", value=fila["notas"] or "",
-                key=f"rend_nota_{iid}",
+            st.caption(
+                "Corregí el nombre del cliente, el campo o el lote si el PDF "
+                "los trajo mal. La superficie y el rendimiento salen del "
+                "monitor y no se cambian."
             )
 
-            if st.button("💾 Guardar nota", key=f"rend_nota_btn_{iid}"):
-                try:
-                    guardar_notas(iid, nota)
-                    _flash("✅ Nota guardada.")
-                    st.rerun()
-                except Exception as e:
-                    st.error(f"No se pudo guardar: {e}")
+            ver = f"{iid}_" + hashlib.md5(
+                repr((fila['cliente'], fila['campo'], fila['lote'], fila['cultivo'],
+                      fila['variedad'], fila['notas'])).encode()
+            ).hexdigest()[:6]
 
-            st.markdown("---")
+            with st.form(f"rend_form_{ver}"):
+
+                e1, e2 = st.columns(2)
+
+                with e1:
+                    cliente_e = st.text_input(
+                        "Cliente", value=fila["cliente"] or "",
+                        key=f"rend_ed_cliente_{ver}")
+                    campo_e = st.text_input(
+                        "Campo", value=fila["campo"] or "",
+                        key=f"rend_ed_campo_{ver}")
+                    lote_e = st.text_input(
+                        "Lote", value=fila["lote"] or "",
+                        key=f"rend_ed_lote_{ver}")
+
+                with e2:
+                    cultivo_e = st.text_input(
+                        "Cultivo", value=fila["cultivo"] or "",
+                        key=f"rend_ed_cultivo_{ver}")
+                    variedad_e = st.text_input(
+                        "Variedad", value=fila["variedad"] or "",
+                        key=f"rend_ed_variedad_{ver}")
+
+                notas_e = st.text_area(
+                    "Notas", value=fila["notas"] or "",
+                    key=f"rend_ed_notas_{ver}")
+
+                if st.form_submit_button("💾 Guardar cambios"):
+
+                    if not lote_e.strip():
+                        st.warning("El informe necesita un lote.")
+                    else:
+                        try:
+                            actualizar_informe(
+                                iid, cliente_e, campo_e, lote_e,
+                                cultivo_e, variedad_e, notas_e,
+                            )
+                            _flash("✅ Informe actualizado.")
+                            st.rerun()
+                        except Exception as e:
+                            st.error(f"No se pudo guardar: {e}")
+
+        with st.expander("🗑️ Eliminar el informe"):
 
             ok = st.checkbox(
                 "Quiero eliminar este informe", key=f"rend_del_chk_{iid}"
@@ -619,7 +688,6 @@ def _detalle(fila, puede_editar):
                     st.rerun()
                 except Exception as e:
                     st.error(f"No se pudo eliminar: {e}")
-
 
 def _vista_informes(puede_editar):
 
