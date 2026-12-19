@@ -41,6 +41,14 @@ from pages.panel_dueno import pantalla_panel_dueno
 from pages.lotes import pantalla_lotes
 from pages.rendimientos import pantalla_rendimientos
 from pages.comprobantes import pantalla_comprobantes
+from pago_hectareas import (
+    calcular_pago_hectareas,
+    fmt_ars,
+    fmt_num,
+    generar_pdf_pago_hectareas,
+    montos_de_pago,
+    texto_descuentos,
+)
 from database import get_conn
 # Imports de seguros: se cargan dentro de la pestaña
 from operaciones_db import (
@@ -5319,508 +5327,475 @@ if menu == "👥 SISTEMA DE TRIPULACIÓN":
 
         elif tipo_carga == "🌾 Pago por hectárea":
 
-                    st.markdown(
-                        "### 🌾 Pago por hectárea"
+            st.markdown("### 🌾 Pago por hectárea")
+
+            n_h = st.session_state.get("hect_n", 0)
+            n_d = st.session_state.get("hect_desc_n", 0)
+
+            if "hect_descuentos" not in st.session_state:
+                st.session_state["hect_descuentos"] = []
+
+            descuentos_h = st.session_state["hect_descuentos"]
+
+            # ==========================================
+            # AVISO DEL ÚLTIMO PAGO GUARDADO + PDF
+            # ==========================================
+
+            ultimo_h = st.session_state.get("hect_ultimo")
+
+            if ultimo_h:
+
+                st.success(
+                    f"✅ Pago #{ultimo_h['id']} guardado: "
+                    f"{ultimo_h['empleado']} - total a pagar "
+                    f"{fmt_ars(ultimo_h['neto'])}. "
+                    "Ya figura en su rendición por operario."
+                )
+
+                st.download_button(
+                    "📄 Descargar PDF de la liquidación",
+                    data=ultimo_h["pdf"],
+                    file_name=ultimo_h["nombre"],
+                    mime="application/pdf",
+                    key=f"dl_hect_ultimo_{ultimo_h['id']}",
+                    use_container_width=True
+                )
+
+                if ultimo_h.get("comprobantes"):
+                    st.caption(
+                        "📎 Comprobantes guardados: "
+                        + ", ".join(ultimo_h["comprobantes"])
                     )
 
-                    st.info(
-                        "Cargá una campaña y las hectáreas trabajadas. "
-                        "El total se calcula automáticamente."
+                if st.button(
+                    "✖ Cerrar este aviso",
+                    key=f"hect_cerrar_{ultimo_h['id']}"
+                ):
+                    st.session_state.pop("hect_ultimo", None)
+                    st.rerun()
+
+                st.divider()
+
+            if df_empleados.empty:
+
+                st.warning(
+                    "Primero cargá empleados en «Gestión del Personal Fijo»."
+                )
+
+            else:
+
+                st.info(
+                    "Elegí el empleado, cargá las hectáreas, el precio que "
+                    "cobramos por hectárea y qué porcentaje de ese precio es "
+                    "para él (por ejemplo 3 o 4 %). Si rompió algo, anotalo "
+                    "en descuentos. Al guardar se genera el PDF y queda en "
+                    "su rendición."
+                )
+
+                # ==========================================
+                # EMPLEADO, CAMPAÑA Y LOTE
+                # ==========================================
+
+                emp_h = st.selectbox(
+                    "👤 Empleado",
+                    df_empleados["Nombre"].tolist(),
+                    key=f"emp_hect_{n_h}"
+                )
+
+                col1, col2 = st.columns(2)
+
+                with col1:
+                    campana_h = st.text_input(
+                        "🌾 Campaña",
+                        placeholder="Ej: Campaña 2026/27",
+                        key=f"campana_hect_{n_h}"
                     )
 
-                    # ==========================================
-                    # CAMPAÑA Y LOTE
-                    # ==========================================
+                with col2:
+                    lote_h = st.text_input(
+                        "📍 Lote",
+                        placeholder="Ej: Lote 12",
+                        key=f"lote_hect_{n_h}"
+                    )
+
+                # ==========================================
+                # FECHA
+                # ==========================================
+
+                rango_h = st.checkbox(
+                    "📅 Usar rango de fechas",
+                    value=False,
+                    key=f"rango_hect_{n_h}"
+                )
+
+                if rango_h:
 
                     col1, col2 = st.columns(2)
 
                     with col1:
-
-                        campaña_hectareas = st.text_input(
-                            "🌾 Campaña",
-                            placeholder="Ej: Campaña 2026/27",
-                            key="campaña_pago_hectareas"
-                        )
-
-                    with col2:
-
-                        lote_hectareas = st.text_input(
-                            "📍 Lote",
-                            placeholder="Ej: Lote 12",
-                            key="lote_pago_hectareas"
-                        )
-
-                    # ==========================================
-                    # FECHA
-                    # ==========================================
-
-                    usar_rango_fechas = st.checkbox(
-                        "📅 Usar rango de fechas",
-                        value=False,
-                        key="usar_rango_fechas_hectareas"
-                    )
-
-                    if usar_rango_fechas:
-
-                        col1, col2 = st.columns(2)
-
-                        with col1:
-
-                            fecha_desde_hectareas = st.date_input(
-                                "📅 Fecha desde",
-                                value=datetime.date.today(),
-                                key="fecha_desde_pago_hectareas"
-                            )
-
-                        with col2:
-
-                            fecha_hasta_hectareas = st.date_input(
-                                "📅 Fecha hasta",
-                                value=datetime.date.today(),
-                                key="fecha_hasta_pago_hectareas"
-                            )
-
-                        fecha_pago_hectareas = fecha_desde_hectareas
-
-                    else:
-
-                        fecha_pago_hectareas = st.date_input(
-                            "📅 Fecha",
+                        desde_h = st.date_input(
+                            "📅 Fecha desde",
                             value=datetime.date.today(),
-                            key="fecha_pago_hectareas"
-                        )
-
-                        fecha_desde_hectareas = fecha_pago_hectareas
-                        fecha_hasta_hectareas = fecha_pago_hectareas
-
-                                        # ==========================================
-                    # HECTÁREAS, VALOR Y PORCENTAJE
-                    # ==========================================
-
-                    col1, col2, col3 = st.columns(3)
-
-                    with col1:
-
-                        hectareas_trabajadas = st.number_input(
-                            "🌱 Hectáreas trabajadas",
-                            min_value=0.0,
-                            step=0.1,
-                            value=0.0,
-                            key="hectareas_trabajadas"
+                            key=f"desde_hect_{n_h}"
                         )
 
                     with col2:
-
-                        valor_hectarea = st.number_input(
-                            "💰 Valor por hectárea ($ ARS)",
-                            min_value=0.0,
-                            step=100.0,
-                            value=0.0,
-                            key="valor_hectarea_pago"
+                        hasta_h = st.date_input(
+                            "📅 Fecha hasta",
+                            value=datetime.date.today(),
+                            key=f"hasta_hect_{n_h}"
                         )
 
-                    with col3:
+                else:
 
-                        porcentaje_hectarea = st.number_input(
-                            "📊 Porcentaje a cobrar (%)",
-                            min_value=0.0,
-                            max_value=100.0,
-                            step=0.5,
-                            value=5.0,
-                            key="porcentaje_hectarea_pago"
-                        )
+                    desde_h = st.date_input(
+                        "📅 Fecha del trabajo",
+                        value=datetime.date.today(),
+                        key=f"fecha_hect_{n_h}"
+                    )
+                    hasta_h = desde_h
 
-                    # ==========================================
-                    # CÁLCULO AUTOMÁTICO
-                    # ==========================================
+                # ==========================================
+                # HECTÁREAS, PRECIO Y PORCENTAJE
+                # ==========================================
 
-                    ganancia_total_hectareas = (
-                        hectareas_trabajadas
-                        * valor_hectarea
+                col1, col2, col3 = st.columns(3)
+
+                with col1:
+                    ha_h = st.number_input(
+                        "🌱 Hectáreas trabajadas",
+                        min_value=0.0, step=1.0, value=0.0,
+                        key=f"ha_hect_{n_h}"
                     )
 
-                    total_pagar_hectareas = (
-                        ganancia_total_hectareas
-                        * porcentaje_hectarea
-                        / 100
+                with col2:
+                    precio_h = st.number_input(
+                        "💰 Precio que cobramos por hectárea ($)",
+                        min_value=0.0, step=1000.0, value=0.0,
+                        key=f"precio_hect_{n_h}"
                     )
 
-                    col1, col2 = st.columns(2)
-
-                    with col1:
-
-                        st.metric(
-                            "💵 Ganancia total",
-                            f"$ {ganancia_total_hectareas:,.2f}"
-                        )
-
-                    with col2:
-
-                        st.metric(
-                            "💰 Total a pagar",
-                            f"$ {total_pagar_hectareas:,.2f}"
-                        )
-                    # ==========================================
-                    # ESTADO
-                    # ==========================================
-
-                    estado_pago_hectareas = st.selectbox(
-                        "📌 Estado del pago",
-                        [
-                            "Pagado",
-                            "Pendiente",
-                            "Pago parcial"
-                        ],
-                        key="estado_pago_hectareas"
+                with col3:
+                    pct_h = st.number_input(
+                        "📊 % de ese precio para el empleado",
+                        min_value=0.0, max_value=100.0, step=0.5,
+                        value=4.0,
+                        key=f"pct_hect_{n_h}"
                     )
 
-                    # ==========================================
-                    # COMPROBANTE
-                    # ==========================================
+                # ==========================================
+                # DESCUENTOS
+                # ==========================================
 
-                    comprobantes_hectareas = st.file_uploader(
-                     "📎 Comprobantes de pago (opcional)",
-                     type=[
-                          "pdf",
-                          "png",
-                          "jpg",
-                          "jpeg",
-                          "webp"
-                        ],
-                        accept_multiple_files=True,
-                        key="comprobantes_pago_hectareas"
-                        )
+                st.markdown("#### 🔧 Descuentos (por si rompió algo)")
 
-                    # ==========================================
-                    # RESUMEN
-                    # ==========================================
+                col1, col2 = st.columns([2, 1])
 
-                    st.markdown("### 📋 Resumen")
-
-                    st.write(
-                        f"**Campaña:** "
-                        f"{campaña_hectareas or '-'}"
+                with col1:
+                    concepto_d = st.text_input(
+                        "Qué se rompió o motivo",
+                        placeholder="Ej: Rotura de cuchilla",
+                        key=f"desc_con_{n_h}_{n_d}"
                     )
 
-                    st.write(
-                        f"**Lote:** "
-                        f"{lote_hectareas or '-'}"
+                with col2:
+                    monto_d = st.number_input(
+                        "Monto ($)",
+                        min_value=0.0, step=1000.0, value=0.0,
+                        key=f"desc_mon_{n_h}_{n_d}"
                     )
 
-                    if usar_rango_fechas:
-
-                        st.write(
-                            f"**Período:** "
-                            f"{fecha_desde_hectareas.strftime('%d/%m/%Y')} "
-                            f"al "
-                            f"{fecha_hasta_hectareas.strftime('%d/%m/%Y')}"
-                        )
-
+                if st.button(
+                    "➕ Agregar descuento",
+                    key=f"desc_add_{n_h}_{n_d}"
+                ):
+                    if not concepto_d.strip():
+                        st.warning("Escribí qué se rompió o el motivo.")
+                    elif monto_d <= 0:
+                        st.warning("El monto tiene que ser mayor que cero.")
                     else:
+                        descuentos_h.append({
+                            "concepto": concepto_d.strip(),
+                            "monto": float(monto_d)
+                        })
+                        st.session_state["hect_desc_n"] = n_d + 1
+                        st.rerun()
 
+                for i_d, d_h in enumerate(descuentos_h):
+
+                    col1, col2 = st.columns([4, 1])
+
+                    with col1:
                         st.write(
-                            f"**Fecha:** "
-                            f"{fecha_pago_hectareas.strftime('%d/%m/%Y')}"
+                            f"🔧 {d_h['concepto']}: "
+                            f"**{fmt_ars(d_h['monto'])}**"
                         )
 
-                    st.write(
-                        f"**Hectáreas:** "
-                        f"{hectareas_trabajadas:,.2f} ha"
-                    )
-
-                    st.write(
-                        f"**Valor por hectárea:** "
-                        f"$ {valor_hectarea:,.2f}"
-                    )
-
-                    st.write(
-                        f"**Total a pagar:** "
-                        f"**$ {total_pagar_hectareas:,.2f}**"
-                    )
-
-                    # ==========================================
-                    # GUARDAR
-                    # ==========================================
-
-                    guardar_pago_hectareas = st.button(
-                        "💾 Guardar pago por hectárea",
-                        use_container_width=True,
-                        key="btn_guardar_pago_hectareas"
-                    )
-
-                    if guardar_pago_hectareas:
-
-                        # ======================================
-                        # VALIDACIONES
-                        # ======================================
-
-                        if not campaña_hectareas.strip():
-
-                            st.error(
-                                "❌ Tenés que ingresar la campaña."
-                            )
-                            st.stop()
-
-                        if not lote_hectareas.strip():
-
-                            st.error(
-                                "❌ Tenés que ingresar el lote."
-                            )
-                            st.stop()
-
-                        if hectareas_trabajadas <= 0:
-
-                            st.error(
-                                "❌ Tenés que ingresar las hectáreas trabajadas."
-                            )
-                            st.stop()
-
-                        if valor_hectarea <= 0:
-
-                            st.error(
-                                "❌ Tenés que ingresar el valor por hectárea."
-                            )
-                            st.stop()
-
-                        if (
-                            usar_rango_fechas
-                            and fecha_hasta_hectareas
-                            < fecha_desde_hectareas
+                    with col2:
+                        if st.button(
+                            "❌ Quitar",
+                            key=f"desc_del_{n_h}_{i_d}_{len(descuentos_h)}"
                         ):
+                            descuentos_h.pop(i_d)
+                            st.rerun()
 
-                            st.error(
-                                "❌ La fecha hasta no puede ser anterior "
-                                "a la fecha desde."
-                            )
-                            st.stop()
+                # ==========================================
+                # CÁLCULO AUTOMÁTICO
+                # ==========================================
 
-                        # ======================================
-                        # GENERAR ID
-                        # ======================================
+                calculo_h = calcular_pago_hectareas(
+                    ha_h, precio_h, pct_h, descuentos_h
+                )
+
+                st.markdown("#### 🧮 Resultado")
+
+                col1, col2 = st.columns(2)
+
+                with col1:
+                    st.metric(
+                        "💵 Total que cobramos",
+                        fmt_ars(calculo_h["total_facturado"])
+                    )
+
+                with col2:
+                    st.metric(
+                        f"👤 Le corresponde ({pct_h:g} %)",
+                        fmt_ars(calculo_h["parte_empleado"])
+                    )
+
+                col1, col2 = st.columns(2)
+
+                with col1:
+                    st.metric(
+                        "🔧 Descuentos",
+                        fmt_ars(calculo_h["total_descuentos"])
+                    )
+
+                with col2:
+                    st.metric(
+                        "✅ TOTAL A PAGAR",
+                        fmt_ars(calculo_h["neto"])
+                    )
+
+                # ==========================================
+                # ESTADO DEL PAGO
+                # ==========================================
+
+                estado_h = st.selectbox(
+                    "📌 Estado del pago",
+                    ["Pagado", "Pendiente", "Pago parcial"],
+                    key=f"estado_hect_{n_h}"
+                )
+
+                parcial_h = 0.0
+
+                if estado_h == "Pago parcial":
+                    parcial_h = st.number_input(
+                        "💵 Monto pagado hasta ahora ($)",
+                        min_value=0.0, step=1000.0, value=0.0,
+                        key=f"parcial_hect_{n_h}"
+                    )
+
+                pagado_h, saldo_h = montos_de_pago(
+                    calculo_h["neto"], estado_h, parcial_h
+                )
+
+                if estado_h == "Pago parcial":
+                    st.caption(
+                        f"Pagado: {fmt_ars(pagado_h)} · "
+                        f"Saldo pendiente: {fmt_ars(saldo_h)}"
+                    )
+
+                obs_h = st.text_input(
+                    "📝 Observaciones (opcional)",
+                    key=f"obs_hect_{n_h}"
+                )
+
+                comprobantes_h = st.file_uploader(
+                    "📎 Comprobantes de pago (opcional)",
+                    type=["pdf", "png", "jpg", "jpeg", "webp"],
+                    accept_multiple_files=True,
+                    key=f"comprob_hect_{n_h}"
+                )
+
+                # ==========================================
+                # QUÉ FALTA
+                # ==========================================
+
+                faltan_h = []
+
+                if not campana_h.strip():
+                    faltan_h.append("la campaña")
+                if not lote_h.strip():
+                    faltan_h.append("el lote")
+                if ha_h <= 0:
+                    faltan_h.append("las hectáreas")
+                if precio_h <= 0:
+                    faltan_h.append("el precio por hectárea")
+                if pct_h <= 0:
+                    faltan_h.append("el porcentaje")
+                if rango_h and hasta_h < desde_h:
+                    faltan_h.append("las fechas (la final es anterior a la inicial)")
+
+                if faltan_h:
+                    st.warning("Falta completar: " + ", ".join(faltan_h) + ".")
+
+                if calculo_h["neto"] < 0:
+                    st.error(
+                        "❌ Los descuentos son mayores que lo que le "
+                        "corresponde al empleado. Revisá los montos."
+                    )
+
+                guardar_h = st.button(
+                    "💾 Guardar y generar PDF",
+                    use_container_width=True,
+                    type="primary",
+                    disabled=bool(faltan_h) or calculo_h["neto"] < 0,
+                    key=f"btn_guardar_hect_{n_h}"
+                )
+
+                if guardar_h:
+
+                    try:
+
+                        # ==================================
+                        # ID DEL PAGO
+                        # ==================================
 
                         if df_pagos_empleados.empty:
-
-                            nuevo_id_hectareas = 1
-
+                            nuevo_id_h = 1
                         else:
-
-                            ids_hectareas = pd.to_numeric(
+                            ids_h = pd.to_numeric(
                                 df_pagos_empleados["ID_Pago"],
                                 errors="coerce"
                             ).dropna()
-
-                            if ids_hectareas.empty:
-
-                                nuevo_id_hectareas = 1
-
-                            else:
-
-                                nuevo_id_hectareas = (
-                                    int(ids_hectareas.max()) + 1
-                                )
-
-                                                # ======================================
-                        # GUARDAR COMPROBANTES
-                        # ======================================
-
-                        nombres_comprobantes_hectareas = []
-
-                        if comprobantes_hectareas:
-
-                            carpeta_comprobantes = (
-                                "comprobantes_pagos"
+                            nuevo_id_h = (
+                                int(ids_h.max()) + 1
+                                if not ids_h.empty else 1
                             )
 
-                            os.makedirs(
-                                carpeta_comprobantes,
-                                exist_ok=True
-                            )
+                        # ==================================
+                        # COMPROBANTES
+                        # ==================================
 
-                            for numero, comprobante in enumerate(
-                                comprobantes_hectareas,
-                                start=1
-                            ):
+                        nombres_comp_h = []
 
-                                extension = os.path.splitext(
-                                    comprobante.name
-                                )[1]
+                        if comprobantes_h:
 
-                                nombre_comprobante = (
-                                    f"hectareas_"
-                                    f"{nuevo_id_hectareas}_"
-                                    f"{numero}"
+                            os.makedirs("comprobantes_pagos", exist_ok=True)
+
+                            for numero, comp in enumerate(comprobantes_h, start=1):
+
+                                extension = os.path.splitext(comp.name)[1]
+
+                                nombre_comp = (
+                                    f"hectareas_{nuevo_id_h}_{numero}"
                                     f"{extension}"
                                 )
 
-                                ruta_comprobante = os.path.join(
-                                    carpeta_comprobantes,
-                                    nombre_comprobante
-                                )
-
                                 with open(
-                                    ruta_comprobante,
+                                    os.path.join("comprobantes_pagos", nombre_comp),
                                     "wb"
                                 ) as archivo:
+                                    archivo.write(comp.getbuffer())
 
-                                    archivo.write(
-                                        comprobante.getbuffer()
-                                    )
+                                nombres_comp_h.append(nombre_comp)
 
-                                nombres_comprobantes_hectareas.append(
-                                    nombre_comprobante
-                                )
-                        # ======================================
-                        # FECHAS PARA GUARDAR
-                        # ======================================
+                        # ==================================
+                        # FECHAS
+                        # ==================================
 
-                        if usar_rango_fechas:
-
-                            fecha_trabajo_guardada = (
-                                f"{fecha_desde_hectareas}"
-                                f" al "
-                                f"{fecha_hasta_hectareas}"
+                        if rango_h:
+                            fecha_trabajo_h = f"{desde_h} al {hasta_h}"
+                            periodo_pdf_h = (
+                                f"{desde_h.strftime('%d/%m/%Y')} al "
+                                f"{hasta_h.strftime('%d/%m/%Y')}"
                             )
-
                         else:
+                            fecha_trabajo_h = str(desde_h)
+                            periodo_pdf_h = desde_h.strftime("%d/%m/%Y")
 
-                            fecha_trabajo_guardada = str(
-                                fecha_pago_hectareas
+                        # ==================================
+                        # PDF
+                        # ==================================
+
+                        pdf_h = generar_pdf_pago_hectareas(
+                            nuevo_id_h, emp_h, campana_h.strip(),
+                            lote_h.strip(), periodo_pdf_h, calculo_h,
+                            descuentos_h, estado_h, pagado_h, saldo_h,
+                            obs_h.strip(),
+                        )
+
+                        nombre_pdf_h = f"liquidacion_{nuevo_id_h}.pdf"
+
+                        os.makedirs("liquidaciones_pdf", exist_ok=True)
+
+                        with open(
+                            os.path.join("liquidaciones_pdf", nombre_pdf_h),
+                            "wb"
+                        ) as archivo_pdf:
+                            archivo_pdf.write(pdf_h)
+
+                        # ==================================
+                        # REGISTRO (queda a nombre del empleado)
+                        # ==================================
+
+                        concepto_h = (
+                            f"Campaña: {campana_h.strip()} | "
+                            f"Lote: {lote_h.strip()} | "
+                            f"{fmt_num(ha_h)} ha x {fmt_ars(precio_h)}/ha | "
+                            f"{pct_h:g}% para el empleado"
+                        )
+
+                        if descuentos_h:
+                            concepto_h += (
+                                " | Descuentos: " + texto_descuentos(descuentos_h)
                             )
 
-                        # ======================================
-                        # NUEVO MOVIMIENTO
-                        # ======================================
+                        if obs_h.strip():
+                            concepto_h += f" | {obs_h.strip()}"
 
-                        nuevo_pago_hectareas = {
+                        parte_h = calculo_h["parte_empleado"]
 
-                            "ID_Pago":
-                                str(nuevo_id_hectareas),
-
-                            "Fecha Pago":
-                                str(
-                                    datetime.date.today()
-                                ),
-
-                            "Nombre Empleado":
-                                "Pago general por hectárea",
-
-                            "Fecha Trabajo":
-                                fecha_trabajo_guardada,
-
-                            "Hora Entrada":
-                                "",
-
-                            "Hora Salida":
-                                "",
-
-                            "Horas Trabajadas":
-                                0.0,
-
-                            "Valor Hora":
-                                0.0,
-
-                            "Monto (ARS)":
+                        nuevo_pago_h = {
+                            "ID_Pago": str(nuevo_id_h),
+                            "Fecha Pago": str(datetime.date.today()),
+                            "Nombre Empleado": emp_h,
+                            "Fecha Trabajo": fecha_trabajo_h,
+                            "Hora Entrada": "",
+                            "Hora Salida": "",
+                            "Horas Trabajadas": 0.0,
+                            "Valor Hora": 0.0,
+                            "Monto (ARS)": calculo_h["neto"],
+                            "Tipo Registro": "Pago por hectárea",
+                            "Estado Pago": estado_h,
+                            "Concepto": concepto_h,
+                            "Porcentaje Bonificacion": 0.0,
+                            "Monto Bonificacion (ARS)": 0.0,
+                            "Porcentaje Descuento": (
                                 round(
-                                    total_pagar_hectareas,
+                                    calculo_h["total_descuentos"] / parte_h * 100,
                                     2
-                                ),
-
-                            "Tipo Registro":
-                                "Pago por hectárea",
-
-                            "Estado Pago":
-                                estado_pago_hectareas,
-
-                            "Concepto":
-                            (
-                              f"Campaña: "
-                              f"{campaña_hectareas.strip()} "
-                              f"| Lote: "
-                              f"{lote_hectareas.strip()} "
-                              f"| "
-                              f"{hectareas_trabajadas:,.2f} ha "
-                              f"x $ "
-                              f"{valor_hectarea:,.2f}/ha "
-                              f"| "
-                              f"{porcentaje_hectarea:,.2f}%"
+                                ) if parte_h else 0.0
                             ),
-                            "Porcentaje Bonificacion":
-                                0.0,
-
-                            "Monto Bonificacion (ARS)":
-                                0.0,
-
-                            "Porcentaje Descuento":
-                                0.0,
-
-                            "Monto Descuento (ARS)":
-                                0.0,
-
-                            "Monto Trabajado (ARS)":
-                                round(
-                                    total_pagar_hectareas,
-                                    2
-                                ),
-
-                            "Monto Pagado (ARS)":
-                                (
-                                    round(
-                                        total_pagar_hectareas,
-                                        2
-                                    )
-                                    if estado_pago_hectareas
-                                    == "Pagado"
-                                    else 0.0
-                                ),
-
-                            "Monto Final Trabajo (ARS)":
-                                round(
-                                    total_pagar_hectareas,
-                                    2
-                                ),
-
-                            "Adelanto Generado (ARS)":
-                                0.0,
-
-                            "Monto Compensado (ARS)":
-                                0.0,
-
-                            "Saldo Adelanto (ARS)":
-                                0.0,
-
-                            "Saldo Pendiente Pago (ARS)":
-                                (
-                                    round(
-                                        total_pagar_hectareas,
-                                        2
-                                    )
-                                    if estado_pago_hectareas
-                                    != "Pagado"
-                                    else 0.0
-                                ),
-
-                            "Comprobantes":
-                             ", ".join(nombres_comprobantes_hectareas),
-
-                            "PDF Liquidacion":
-                                ""
+                            "Monto Descuento (ARS)": calculo_h["total_descuentos"],
+                            "Monto Trabajado (ARS)": parte_h,
+                            "Monto Pagado (ARS)": pagado_h,
+                            "Monto Final Trabajo (ARS)": calculo_h["neto"],
+                            "Adelanto Generado (ARS)": 0.0,
+                            "Monto Compensado (ARS)": 0.0,
+                            "Saldo Adelanto (ARS)": 0.0,
+                            "Saldo Pendiente Pago (ARS)": saldo_h,
+                            "Comprobantes": ", ".join(nombres_comp_h),
+                            "PDF Liquidacion": nombre_pdf_h
                         }
 
-                        # ======================================
-                        # GUARDAR EN TABLA
-                        # ======================================
-
                         df_pagos_empleados = pd.concat(
-                            [
-                                df_pagos_empleados,
-                                pd.DataFrame(
-                                    [nuevo_pago_hectareas]
-                                )
-                            ],
+                            [df_pagos_empleados, pd.DataFrame([nuevo_pago_h])],
                             ignore_index=True
                         )
 
-                        guardar_pago_en_neon(nuevo_pago_hectareas)
+                        guardar_pago_en_neon(nuevo_pago_h)
 
                         df_pagos_empleados.to_csv(
                             ARCHIVO_PAGOS_EMPLEADOS,
@@ -5828,32 +5803,24 @@ if menu == "👥 SISTEMA DE TRIPULACIÓN":
                             encoding="utf-8-sig"
                         )
 
-                        st.success(
-                            "✅ Pago por hectárea guardado correctamente."
-                        )
+                        # Se muestra el aviso con el PDF y se limpia el formulario.
+                        st.session_state["hect_ultimo"] = {
+                            "id": nuevo_id_h,
+                            "empleado": emp_h,
+                            "neto": calculo_h["neto"],
+                            "pdf": pdf_h,
+                            "nombre": nombre_pdf_h,
+                            "comprobantes": nombres_comp_h,
+                        }
+                        st.session_state["hect_n"] = n_h + 1
+                        st.session_state["hect_desc_n"] = 0
+                        st.session_state["hect_descuentos"] = []
 
-                        if nombres_comprobantes_hectareas:
+                        st.rerun()
 
-                            st.success(
-                                f"✅ Se guardaron "
-                                f"{len(nombres_comprobantes_hectareas)} "
-                                f"comprobante(s) correctamente."
-                            )
+                    except Exception as e:
+                        st.error(f"❌ No se pudo guardar el pago: {e}")
 
-                            st.markdown(
-                                "### 📎 Comprobantes guardados"
-                            )
-
-                            for indice, nombre_archivo in enumerate(
-                                nombres_comprobantes_hectareas,
-                                start=1
-                            ):
-
-                                st.write(
-                                    f"📎 Comprobante {indice}: "
-                                    f"`{str(nombre_archivo)}`"
-                                )
-                                
         # ==================================================
         # LIQUIDACIÓN ESPECIAL POR HORAS TOTALES
         # ==================================================
@@ -6726,6 +6693,116 @@ if menu == "👥 SISTEMA DE TRIPULACIÓN":
                                             f"no se encuentra en la carpeta."
                                         )
 # ----------------------------------------------------
+# PAGOS POR HECTÁREA EN LA RENDICIÓN DE UN OPERARIO
+# ----------------------------------------------------
+def pdf_pago_desde_neon(id_pago):
+
+    conn_p = None
+    cur_p = None
+
+    try:
+        conn_p = get_conn()
+        cur_p = conn_p.cursor()
+        cur_p.execute(
+            """
+            SELECT pdf_liquidacion_data
+            FROM pagos_empleados
+            WHERE id_pago = %s
+              AND pdf_liquidacion_data IS NOT NULL
+            ORDER BY id DESC
+            LIMIT 1
+            """,
+            (str(id_pago),)
+        )
+        fila_p = cur_p.fetchone()
+        return bytes(fila_p[0]) if fila_p else None
+
+    except Exception:
+        return None
+
+    finally:
+        if cur_p:
+            cur_p.close()
+        if conn_p:
+            conn_p.close()
+
+
+def mostrar_pagos_hectarea(df_op, nombre):
+
+    st.markdown("---")
+    st.markdown("### 🌾 PAGOS POR HECTÁREA")
+
+    if df_op.empty:
+        st.info("ℹ️ Sin pagos por hectárea registrados.")
+        return
+
+    df_h = df_op[df_op["Tipo Registro"] == "Pago por hectárea"]
+
+    if df_h.empty:
+        st.info("ℹ️ Sin pagos por hectárea registrados.")
+        return
+
+    def suma(col):
+        return pd.to_numeric(df_h[col], errors="coerce").fillna(0.0).sum()
+
+    st.dataframe(
+        df_h[[
+            "Fecha Trabajo",
+            "Concepto",
+            "Monto Trabajado (ARS)",
+            "Monto Descuento (ARS)",
+            "Monto Final Trabajo (ARS)",
+            "Monto Pagado (ARS)",
+            "Saldo Pendiente Pago (ARS)",
+            "Estado Pago"
+        ]],
+        use_container_width=True,
+        hide_index=True
+    )
+
+    col1, col2 = st.columns(2)
+
+    with col1:
+        st.metric(
+            "🌾 Total liquidado por hectáreas",
+            fmt_ars(suma("Monto Final Trabajo (ARS)"))
+        )
+
+    with col2:
+        st.metric(
+            "🔧 Descuentos aplicados",
+            fmt_ars(suma("Monto Descuento (ARS)"))
+        )
+
+    col1, col2 = st.columns(2)
+
+    with col1:
+        st.metric("✅ Ya pagado", fmt_ars(suma("Monto Pagado (ARS)")))
+
+    with col2:
+        st.metric(
+            "⏳ Saldo pendiente",
+            fmt_ars(suma("Saldo Pendiente Pago (ARS)"))
+        )
+
+    for _, fila_h in df_h.iterrows():
+
+        id_h = str(fila_h.get("ID_Pago", "")).strip()
+
+        datos_h = pdf_pago_desde_neon(id_h) if id_h else None
+
+        if datos_h:
+            st.download_button(
+                f"📄 Liquidación #{id_h} · {fila_h.get('Fecha Trabajo', '')}",
+                data=datos_h,
+                file_name=f"liquidacion_{id_h}.pdf",
+                mime="application/pdf",
+                key=f"pdf_hect_rendicion_{nombre}_{id_h}",
+                use_container_width=True
+            )
+
+
+# ----------------------------------------------------
 # PESTAÑA: RENDICIÓN POR OPERARIO
 # ----------------------------------------------------
 
@@ -6999,6 +7076,9 @@ if menu == "📋 RENDICIÓN POR OPERARIO":
                         "ℹ️ No hay comprobantes de "
                         "liquidación disponibles."
                     )
+
+            # Pagos por hectárea de este operario
+            mostrar_pagos_hectarea(df_op, op_filtro)
 
     # ==========================================
     # VALES Y REINTEGROS
